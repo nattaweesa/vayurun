@@ -32,6 +32,18 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+ios/build/
+macos/build/
+linux/build/
+windows/build/
+web/build/
+**/ephemeral/
+**/XCBuildData/
+**/.symlinks/
+**/Generated.xcconfig
+**/flutter_export_environment.sh
+ios/Pods/
+macos/Pods/
 
 # Symbolication related
 app.*.symbols
