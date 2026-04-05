@@ -6,6 +6,8 @@
 	<string>K-RUN uses Apple Health data to show your activity summary (steps/workouts) for demo purposes.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Vayu Run needs access to your photo library to import running screenshots.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Vayu Run uses Face ID to quickly unlock the app after your initial login.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

@@ -58,3 +58,4 @@ app.*.map.json
 
 # Local secrets - never commit
 lib/config.dart
+lib/firebase_options.dart

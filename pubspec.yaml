@@ -43,6 +43,15 @@ dependencies:
   image_picker: ^1.1.2
   http: ^1.2.0
 
+  # Firebase / MVP2
+  firebase_core: ^3.13.0
+  firebase_auth: ^5.5.0
+  cloud_firestore: ^5.6.0
+  google_sign_in: ^6.2.2
+  sign_in_with_apple: ^6.1.4
+  local_auth: ^2.3.0
+  flutter_secure_storage: ^9.2.4
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

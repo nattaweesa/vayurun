@@ -4,8 +4,13 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   app_links
+  cloud_firestore
   file_selector_windows
+  firebase_auth
+  firebase_core
+  flutter_secure_storage_windows
   geolocator_windows
+  local_auth_windows
   url_launcher_windows
 )
 
