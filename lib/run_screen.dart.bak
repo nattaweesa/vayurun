@@ -1,0 +1,368 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
+
+import 'history_screen.dart';
+import 'run_repo.dart';
+
+class RunScreen extends StatefulWidget {
+  const RunScreen({super.key});
+
+  @override
+  State<RunScreen> createState() => _RunScreenState();
+}
+
+class _RunScreenState extends State<RunScreen> {
+  final MapController _mapController = MapController();
+
+  StreamSubscription<Position>? _posSub;
+  Timer? _timer;
+
+  bool _isRunning = false;
+
+  // Tracking data
+  final List<LatLng> _track = [];
+  double _distanceMeters = 0;
+
+  // Time
+  Duration _elapsed = Duration.zero;
+  DateTime? _startAt;
+
+  // UI
+  LatLng _currentCenter = const LatLng(13.7563, 100.5018); // default center (Bangkok)
+  double _currentZoom = 14;
+
+  @override
+  void dispose() {
+    _posSub?.cancel();
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  // ---------- Permission ----------
+  Future<void> _ensureLocationPermission() async {
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      throw Exception('Location services are disabled. Please enable Location Services.');
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+
+    if (permission == LocationPermission.denied) {
+      throw Exception('Location permission denied.');
+    }
+
+    if (permission == LocationPermission.deniedForever) {
+      throw Exception('Location permission permanently denied. Please enable in Settings.');
+    }
+  }
+
+  // ---------- Timer ----------
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_startAt == null) return;
+      setState(() {
+        _elapsed = DateTime.now().difference(_startAt!);
+      });
+    });
+  }
+
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  // ---------- Run control ----------
+  Future<void> _startRun() async {
+    try {
+      await _ensureLocationPermission();
+
+      setState(() {
+        _isRunning = true;
+        _track.clear();
+        _distanceMeters = 0;
+        _elapsed = Duration.zero;
+        _startAt = DateTime.now();
+      });
+
+      _startTimer();
+
+      // Good balance for running on mobile
+      const settings = LocationSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 5, // meters
+      );
+
+      _posSub?.cancel();
+      _posSub = Geolocator.getPositionStream(locationSettings: settings).listen(
+        (pos) {
+          final p = LatLng(pos.latitude, pos.longitude);
+
+          setState(() {
+            if (_track.isNotEmpty) {
+              _distanceMeters += _haversineMeters(_track.last, p);
+            }
+            _track.add(p);
+            _currentCenter = p;
+          });
+
+          // Follow user on map
+          _mapController.move(_currentCenter, _currentZoom);
+        },
+        onError: (e) {
+          // If stream fails mid-run, stop gracefully
+          _stopRun(showDialogOnStop: true, errorMsg: 'Location stream error: $e');
+        },
+      );
+    } catch (e) {
+      setState(() => _isRunning = false);
+      _stopTimer();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Cannot start tracking: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _stopRun({bool showDialogOnStop = true, String? errorMsg}) async {
+    await _posSub?.cancel();
+    _posSub = null;
+    _stopTimer();
+
+    // capture time window
+    final endAt = DateTime.now();
+    final startAt = ( _startAt ?? endAt.subtract(_elapsed) );
+
+    // compute pace (sec per km)
+    int paceSecPerKm = 0;
+    if (_distanceMeters > 20) {
+      final km = _distanceMeters / 1000.0;
+      paceSecPerKm = (_elapsed.inSeconds / km).round();
+    }
+
+    // MVP: store trackpoints with current timestamp (upgrade later to per-point timestamp)
+    final pts = _track.map((p) {
+      return {
+        'lat': p.latitude,
+        'lon': p.longitude,
+        'ts': DateTime.now().millisecondsSinceEpoch,
+      };
+    }).toList();
+
+    // Save to local DB (best effort)
+    int? runId;
+    try {
+      if (_elapsed.inSeconds >= 1 && _distanceMeters >= 5 && _track.length >= 2) {
+        runId = await RunRepo.saveRun(
+          startAt: startAt,
+          endAt: endAt,
+          durationSec: _elapsed.inSeconds,
+          distanceM: _distanceMeters,
+          avgPaceSecPerKm: paceSecPerKm,
+          points: pts,
+        );
+      }
+    } catch (e) {
+      // keep going; still show summary
+      errorMsg = errorMsg ?? 'Save failed: $e';
+    }
+
+    setState(() {
+      _isRunning = false;
+      _startAt = null;
+    });
+
+    if (!mounted) return;
+
+    if (showDialogOnStop) {
+      final kmText = (_distanceMeters / 1000).toStringAsFixed(2);
+      final paceText = _paceTextFromSecPerKm(paceSecPerKm);
+
+      final extra = (errorMsg != null) ? '\n\nNote: $errorMsg' : '';
+      final savedLine = (runId != null) ? 'Saved to history (local DB)' : 'Run saved (local only)';
+
+      showDialog(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: Text(savedLine),
+          content: Text(
+            'Distance: $kmText km\nTime: ${_fmtDuration(_elapsed)}\nAvg pace: $paceText min/km$extra',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
+  // ---------- Formatting ----------
+  String _fmtDuration(Duration d) {
+    final h = d.inHours.toString().padLeft(2, '0');
+    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  String _paceTextFromSecPerKm(int secPerKm) {
+    if (secPerKm <= 0) return '--';
+    final m = secPerKm ~/ 60;
+    final s = secPerKm % 60;
+    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  String _paceMinPerKmLive() {
+    if (_distanceMeters < 20) return '--';
+    final km = _distanceMeters / 1000.0;
+    final totalMinutes = _elapsed.inSeconds / 60.0;
+    final pace = totalMinutes / km;
+    final paceMin = pace.floor();
+    final paceSec = ((pace - paceMin) * 60).round().clamp(0, 59);
+    return '${paceMin.toString().padLeft(2, '0')}:${paceSec.toString().padLeft(2, '0')}';
+  }
+
+  // ---------- Distance ----------
+  double _haversineMeters(LatLng a, LatLng b) {
+    const r = 6371000.0;
+    final dLat = _degToRad(b.latitude - a.latitude);
+    final dLon = _degToRad(b.longitude - a.longitude);
+    final lat1 = _degToRad(a.latitude);
+    final lat2 = _degToRad(b.latitude);
+
+    final h = sin(dLat / 2) * sin(dLat / 2) +
+        sin(dLon / 2) * sin(dLon / 2) * cos(lat1) * cos(lat2);
+    final c = 2 * atan2(sqrt(h), sqrt(1 - h));
+    return r * c;
+  }
+
+  double _degToRad(double deg) => deg * pi / 180.0;
+
+  // ---------- UI ----------
+  @override
+  Widget build(BuildContext context) {
+    final ktbBlue = const Color(0xFF0070C0);
+    final km = _distanceMeters / 1000.0;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Vayu Run MVP'),
+        backgroundColor: ktbBlue,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            tooltip: 'History',
+            icon: const Icon(Icons.history),
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const HistoryScreen()),
+              );
+            },
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Stats panel
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              boxShadow: [
+                BoxShadow(color: Colors.black.withOpacity(0.06), blurRadius: 10),
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _stat('Distance', '${km.toStringAsFixed(2)} km'),
+                _stat('Time', _fmtDuration(_elapsed)),
+                _stat('Pace', '${_paceMinPerKmLive()} min/km'),
+              ],
+            ),
+          ),
+
+          // Map
+          Expanded(
+            child: FlutterMap(
+              mapController: _mapController,
+              options: MapOptions(
+                initialCenter: _currentCenter,
+                initialZoom: _currentZoom,
+                onMapEvent: (evt) {
+                  // keep zoom in sync if user pinch-zooms
+                  if (evt is MapEventMoveEnd) {
+                    _currentZoom = evt.camera.zoom;
+                  }
+                },
+                keepAlive: true,
+              ),
+              children: [
+                TileLayer(
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  userAgentPackageName: 'com.example.vayu_run_mvp',
+                ),
+                if (_track.isNotEmpty)
+                  PolylineLayer(
+                    polylines: [
+                      Polyline(points: _track, strokeWidth: 5),
+                    ],
+                  ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: _currentCenter,
+                      width: 40,
+                      height: 40,
+                      child: const Icon(Icons.my_location, size: 28),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Controls
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _isRunning ? Colors.red : ktbBlue,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                ),
+                onPressed: _isRunning ? () => _stopRun() : _startRun,
+                child: Text(_isRunning ? 'STOP' : 'START'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stat(String label, String value) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 12, color: Colors.black54)),
+        const SizedBox(height: 4),
+        Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+      ],
+    );
+  }
+}
